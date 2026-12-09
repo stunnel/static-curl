@@ -1107,7 +1107,7 @@ _arch_valid() {
 
 _build_in_docker() {
     echo "Not running in docker, starting a docker container to build cURL."
-    local container_image
+    local container_image exit_code_file exit_code
 
     cd "$(dirname "$0")";
     base_name=$(basename "$0")
@@ -1123,11 +1123,15 @@ _build_in_docker() {
     #   mount the current directory into the container,
     #   pass all the environment variables to the container,
     #   log the output to a file.
+    # A pipeline returns the exit code of tee, save the exit code of docker to a file.
+    exit_code_file="${container_name}.exit"
+    {
     docker run --rm \
         --name "${container_name}" \
         --network host \
         -v "$(pwd):${RELEASE_DIR}" -w "${RELEASE_DIR}" \
         -e RELEASE_DIR="${RELEASE_DIR}" \
+        -e TOKEN_READ \
         -e ARCHES="${ARCHES}" \
         -e ENABLE_DEBUG="${ENABLE_DEBUG}" \
         -e CURL_VERSION="${CURL_VERSION}" \
@@ -1147,10 +1151,15 @@ _build_in_docker() {
         -e LIBIDN2_VERSION="${LIBIDN2_VERSION}" \
         -e ENABLE_TRURL="${ENABLE_TRURL}" \
         -e TRURL_VERSION="${TRURL_VERSION}" \
-        "${container_image}" sh "${RELEASE_DIR}/${base_name}" 2>&1 | tee -a "${container_name}.log"
+        "${container_image}" sh "${RELEASE_DIR}/${base_name}" 2>&1
+    echo $? > "${exit_code_file}"
+    } | tee -a "${container_name}.log"
 
-    # Exit script after docker finishes
-    exit;
+    exit_code=$(cat "${exit_code_file}" 2>/dev/null)
+    rm -f "${exit_code_file}"
+
+    # Exit script after docker finishes, with the exit code of the container
+    exit "${exit_code:-1}";
 }
 
 compile() {
