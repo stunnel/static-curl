@@ -1095,7 +1095,7 @@ _curl_version_ge() {
 
 curl_config() {
     echo "Configuring curl, Arch: ${ARCH}" | tee "${RELEASE_DIR}/running"
-    local with_ech ac_cv_header_stdatomic_h enable_smb enable_proxy_http3 enable_tls_srp enable_httpsig
+    local with_ech ac_cv_header_stdatomic_h enable_smb enable_ntlm enable_proxy_http3 enable_tls_srp enable_httpsig
 
     if [ "${ARCH}" = "mips" ] && [ "${LIBC}" != "musl" ]; then
         ac_cv_header_stdatomic_h="ac_cv_header_stdatomic_h=no"
@@ -1126,6 +1126,14 @@ curl_config() {
         echo "cURL version ${CURL_VERSION} has removed SMB support, disabling it"
     else
         enable_smb="--enable-smb"
+    fi
+
+    # NTLM support was removed in cURL 8.24.0, only enable it for older versions
+    # https://github.com/curl/curl/pull/22933
+    if _curl_version_ge 8.24.0; then
+        echo "cURL version ${CURL_VERSION} has removed NTLM support, disabling it"
+    else
+        enable_ntlm="--enable-ntlm"
     fi
 
     # HTTP/3 proxy support was added in cURL 8.21.0, only enable it for newer versions
@@ -1162,7 +1170,7 @@ curl_config() {
         --enable-file --enable-http \
         --enable-ftp --enable-telnet --enable-tftp \
         --enable-pop3 --enable-imap --enable-smtp \
-        --enable-gopher --enable-mqtt "${enable_smb}" --enable-ntlm \
+        --enable-gopher --enable-mqtt "${enable_smb}" "${enable_ntlm}" \
         --enable-doh --enable-dateparse --enable-verbose \
         --enable-alt-svc --enable-websockets \
         --enable-ipv6 --enable-unix-sockets --enable-socketpair \
