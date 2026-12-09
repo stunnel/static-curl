@@ -37,6 +37,9 @@ init_env() {
     esac
     export ZLIB_LIB
 
+    # Patches applied to the sources before compiling, see patches/README.md
+    export PATCHES_DIR="${PATCHES_DIR:-$(cd "$(dirname "$0")" && pwd)/patches}"
+
     echo "Source directory: ${DIR}"
     echo "Release directory: ${RELEASE_DIR}"
     echo "cURL version: ${CURL_VERSION}"
@@ -810,6 +813,51 @@ compile_zstd() {
     _copy_license LICENSE zstd
 }
 
+apply_patches() {
+    # $1: component name, e.g. curl. Run it in the root of the extracted source tree.
+    # Layout: ${PATCHES_DIR}/<component>/<fix-name>/*.patch
+    # Every <fix-name> directory is one fix, the *.patch files in it are variants of
+    # that fix for different upstream versions. The first variant that applies cleanly
+    # is used. If no variant applies, the build fails instead of silently shipping
+    # an unpatched binary, except for the dev version, where upstream may have moved on.
+    local component fix_dir fix_name patch_file state
+    component="$1"
+
+    if [ ! -d "${PATCHES_DIR}/${component}" ]; then
+        echo "WARNING. No patches directory ${PATCHES_DIR}/${component}, building ${component} unpatched"
+        return 0
+    fi
+
+    for fix_dir in "${PATCHES_DIR}/${component}"/*/; do
+        [ -d "${fix_dir}" ] || continue
+        fix_name=$(basename "${fix_dir}")
+        state=""
+
+        for patch_file in "${fix_dir}"*.patch; do
+            [ -f "${patch_file}" ] || continue
+            if patch -p1 -N -f -s --dry-run < "${patch_file}" > /dev/null 2>&1; then
+                echo "Applying ${component} patch ${fix_name}: $(basename "${patch_file}")"
+                patch -p1 -N -f < "${patch_file}"
+                state="applied"
+                break
+            elif patch -p1 -R -f -s --dry-run < "${patch_file}" > /dev/null 2>&1; then
+                echo "Already applied ${component} patch ${fix_name}: $(basename "${patch_file}")"
+                state="applied"
+                break
+            fi
+        done
+
+        if [ "${state}" != "applied" ]; then
+            if [ "${CURL_VERSION}" = "dev" ]; then
+                echo "WARNING. No variant of ${component} patch ${fix_name} applies to the dev source, skipped"
+            else
+                echo "ERROR. No variant of ${component} patch ${fix_name} applies, update ${fix_dir}"
+                exit 1
+            fi
+        fi
+    done
+}
+
 _curl_version_ge() {
     # Return 0 if CURL_VERSION >= $1, "dev" is treated as the newest version
     [ "${CURL_VERSION}" = "dev" ] && return 0
@@ -933,6 +981,7 @@ compile_curl() {
     fi
 
     if [ ! -f src/.checksrc ]; then echo "enable STDERR" > src/.checksrc; fi
+    apply_patches curl;
     curl_config;
     LDFLAGS="-L${PREFIX}/lib -static -all-static -Wl,-s ${LDFLAGS}" \
         CFLAGS="-I${PREFIX}/include -I${PREFIX}/include/brotli" \

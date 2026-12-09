@@ -63,6 +63,9 @@ init_env() {
     esac
     export ZLIB_LIB
 
+    # Patches applied to the sources before compiling, see patches/README.md
+    export PATCHES_DIR="${PATCHES_DIR:-$(cd "$(dirname "$0")" && pwd)/patches}"
+
     echo "Source directory: ${DIR}"
     echo "Release directory: ${RELEASE_DIR}"
     echo "Host Architecture: ${ARCH_HOST}"
@@ -97,7 +100,7 @@ install_packages_alpine() {
     apk upgrade;
     apk add \
         build-base clang automake cmake autoconf libtool binutils linux-headers \
-        curl wget git jq xz grep sed groff gnupg perl python3 \
+        curl wget git jq xz patch grep sed groff gnupg perl python3 \
         ca-certificates ca-certificates-bundle \
         cunit-dev \
         zlib-static zlib-dev \
@@ -113,7 +116,7 @@ install_packages_debian() {
     apt-get install -y apt-utils > /dev/null;
     apt-get upgrade -y > /dev/null;
     apt-get install -y automake cmake autoconf libtool binutils pkg-config \
-        curl wget git jq xz-utils grep sed groff gnupg libcunit1-dev libgpg-error-dev;
+        curl wget git jq xz-utils patch grep sed groff gnupg libcunit1-dev libgpg-error-dev;
     available_clang=$(apt-cache search clang | grep -E '^clang-[0-9]+ ' | awk '{print $1}' | sort -V | tail -n 1)
     if [ -n "${available_clang}" ]; then
         apt-get install -y "${available_clang}";
@@ -1087,6 +1090,51 @@ compile_trurl() {
     fi
 }
 
+apply_patches() {
+    # $1: component name, e.g. curl. Run it in the root of the extracted source tree.
+    # Layout: ${PATCHES_DIR}/<component>/<fix-name>/*.patch
+    # Every <fix-name> directory is one fix, the *.patch files in it are variants of
+    # that fix for different upstream versions. The first variant that applies cleanly
+    # is used. If no variant applies, the build fails instead of silently shipping
+    # an unpatched binary, except for the dev version, where upstream may have moved on.
+    local component fix_dir fix_name patch_file state
+    component="$1"
+
+    if [ ! -d "${PATCHES_DIR}/${component}" ]; then
+        echo "WARNING. No patches directory ${PATCHES_DIR}/${component}, building ${component} unpatched"
+        return 0
+    fi
+
+    for fix_dir in "${PATCHES_DIR}/${component}"/*/; do
+        [ -d "${fix_dir}" ] || continue
+        fix_name=$(basename "${fix_dir}")
+        state=""
+
+        for patch_file in "${fix_dir}"*.patch; do
+            [ -f "${patch_file}" ] || continue
+            if patch -p1 -N -f -s --dry-run < "${patch_file}" > /dev/null 2>&1; then
+                echo "Applying ${component} patch ${fix_name}: $(basename "${patch_file}")"
+                patch -p1 -N -f < "${patch_file}"
+                state="applied"
+                break
+            elif patch -p1 -R -f -s --dry-run < "${patch_file}" > /dev/null 2>&1; then
+                echo "Already applied ${component} patch ${fix_name}: $(basename "${patch_file}")"
+                state="applied"
+                break
+            fi
+        done
+
+        if [ "${state}" != "applied" ]; then
+            if [ "${CURL_VERSION}" = "dev" ]; then
+                echo "WARNING. No variant of ${component} patch ${fix_name} applies to the dev source, skipped"
+            else
+                echo "ERROR. No variant of ${component} patch ${fix_name} applies, update ${fix_dir}"
+                exit 1
+            fi
+        fi
+    done
+}
+
 _curl_version_ge() {
     # Return 0 if CURL_VERSION >= $1, "dev" is treated as the newest version
     [ "${CURL_VERSION}" = "dev" ] && return 0
@@ -1205,6 +1253,7 @@ compile_curl() {
         [ -z "${CURL_VERSION}" ] && CURL_VERSION=$(echo "${SOURCE_DIR}" | cut -d'-' -f 2);
     fi
 
+    apply_patches curl;
     curl_config;
     if [ "${ARCH}" = "armv5" ] || [ "${ARCH}" = "armv7l" ] || [ "${ARCH}" = "armv7" ] || [ "${ARCH}" = "mipsel" ] || [ "${ARCH}" = "mips" ] \
         || [ "${ARCH}" = "powerpc" ] || [ "${ARCH}" = "i686" ]; then

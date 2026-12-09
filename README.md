@@ -225,6 +225,11 @@ Pull Request and performance test result: https://github.com/stunnel/static-curl
 - The `ENABLE_ECH` variable has been removed.
 - For older releases (cURL < 8.20.0), two variants were provided (with and without ECH). OpenSSL 3.x can still be selected via `OPENSSL_VERSION` for compatibility.
 
+### Patched sources (cURL release > 8.23.0)
+
+- The build scripts apply the patches in [patches](patches/README.md) to the cURL source before compiling.
+- **No DNS leak through `socks5h://`, `socks4a://` and HTTP `CONNECT` proxies**: cURL no longer sends a local HTTPS-RR DNS query for the destination host when the proxy is the one resolving it. As a result, ECH through such a proxy needs `--doh-url`, which keeps the HTTPS-RR lookup. https://github.com/stunnel/static-curl/issues/191
+
 ### Platform-specific features
 
 - **Windows**: built with `--enable-sspi` and `--enable-windows-unicode` (SSPI authentication and Unicode file names/arguments).
