@@ -1096,9 +1096,20 @@ _curl_version_ge() {
 curl_config() {
     echo "Configuring curl, Arch: ${ARCH}" | tee "${RELEASE_DIR}/running"
     local with_ech ac_cv_header_stdatomic_h enable_smb enable_ntlm enable_proxy_http3 enable_tls_srp enable_httpsig
+    local ac_cv_func_getpwuid ac_cv_func_getpwuid_r
 
     if [ "${ARCH}" = "mips" ] && [ "${LIBC}" != "musl" ]; then
         ac_cv_header_stdatomic_h="ac_cv_header_stdatomic_h=no"
+    fi
+
+    # In a static glibc binary getpwuid()/getpwuid_r() go through NSS and dlopen() the host's
+    # libnss_*.so and libc.so.6, which crashes when the host glibc differs (e.g. Fedora, non-root).
+    # curl only uses them to find the home directory when curlrc, .netrc or .ssh/known_hosts is
+    # not found under $CURL_HOME, $XDG_CONFIG_HOME or $HOME, so build the glibc binary without them.
+    # musl reads /etc/passwd directly and keeps them.
+    if [ "${libc_flag}" = "-glibc" ]; then
+        ac_cv_func_getpwuid="ac_cv_func_getpwuid=no"
+        ac_cv_func_getpwuid_r="ac_cv_func_getpwuid_r=no"
     fi
 
     # Resolve OpenSSL 4.x compatibility issues where API returns 'const' pointers.
@@ -1169,6 +1180,7 @@ curl_config() {
         --with-libidn2 --with-libssh2 \
         "${with_ech}" \
         "${ac_cv_header_stdatomic_h}" \
+        "${ac_cv_func_getpwuid}" "${ac_cv_func_getpwuid_r}" \
         --enable-hsts --enable-mime --enable-cookies \
         --enable-http-auth --enable-manual \
         --enable-proxy "${enable_proxy_http3}" \
