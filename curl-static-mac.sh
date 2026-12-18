@@ -80,6 +80,10 @@ _clang_path() {
 arch_variants() {
     echo "Setting up the ARCH and OpenSSL arch"
     export LDFLAGS="-framework CoreFoundation -framework SystemConfiguration"
+    # Build every dependency with -O3 like the Linux and Windows builds, instead of each project's
+    # default (-g -O2 for the autotools ones). Reset per arch, so flags added by curl_config for
+    # one arch do not leak into the next.
+    export CFLAGS="-O3"
     export PREFIX="${DIR}/curl-${ARCH}"
     export PKG_CONFIG_PATH="${PREFIX}/lib/pkgconfig:${PREFIX}/lib64/pkgconfig"
     export PKG_CONFIG="pkg-config --static"
