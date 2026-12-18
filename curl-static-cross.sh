@@ -1120,6 +1120,13 @@ curl_config() {
         esac
     fi
 
+    # CA certificates (--with-ca-* below): the curl tool loads the embedded bundle unless --cacert,
+    # --capath, CURL_CA_BUNDLE, SSL_CERT_FILE or SSL_CERT_DIR is given, and libcurl adds the hashed
+    # directory /etc/ssl/certs on top when it exists, so CAs installed on the system are trusted
+    # too. configure only auto-detects a CA path/bundle for native builds, which made the x86_64
+    # glibc binary differ from the cross-compiled ones, so set it explicitly. A CA bundle file is
+    # never used next to the embedded bundle, so leave it out.
+
     # SMB support was removed in cURL 8.23.0, only enable it for older versions
     # https://github.com/curl/curl/pull/22652
     if _curl_version_ge 8.23.0; then
@@ -1180,7 +1187,7 @@ curl_config() {
         --enable-dict --enable-netrc \
         --enable-bearer-auth "${enable_tls_srp}" --enable-dnsshuffle \
         --enable-get-easy-options --enable-progress-meter \
-        --with-ca-embed="${CACERT_FILE}" \
+        --with-ca-embed="${CACERT_FILE}" --with-ca-path=/etc/ssl/certs --without-ca-bundle \
         --enable-ares --enable-httpsrr --enable-ipfs "${enable_httpsig}" \
         --disable-ldap --disable-ldaps --enable-ssls-export \
         "${ENABLE_DEBUG}";
