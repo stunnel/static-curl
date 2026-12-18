@@ -22,9 +22,9 @@ Simply execute it to compile the most recent version.
 
 `curl -V`
 - Protocols: dict file ftp ftps gopher gophers http https imap imaps ipfs ipns mqtt mqtts pop3 pop3s rtsp scp sftp smtp smtps telnet tftp ws wss
-- Features: alt-svc asyn-rr AsynchDNS brotli CAcert ECH HSTS HTTP2 HTTP3 HTTPS-proxy HTTPSIG HTTPSRR IDN IPv6 Largefile libz proxy-HTTP3 PSL SSL SSLS-EXPORT threadsafe UnixSockets zstd
-  - macOS additionally: AppleSecTrust GSS-API Kerberos SPNEGO
-  - Windows additionally: Kerberos SPNEGO SSPI Unicode
+- Features: alt-svc AsynchDNS brotli CAcert ECH HSTS HTTP2 HTTP3 HTTPS-proxy HTTPSIG HTTPSRR IDN IPv6 Largefile libz proxy-HTTP3 PSL SSL SSLS-EXPORT threadsafe UnixSockets zstd
+  - macOS additionally: asyn-rr AppleSecTrust GSS-API Kerberos SPNEGO
+  - Windows additionally: asyn-rr Kerberos SPNEGO SSPI Unicode
 
 ## Usage
 
@@ -37,8 +37,8 @@ The binary is built with GitHub Actions.
 Starting from cURL 8.20.0, all builds use OpenSSL 4.x with ECH support enabled by default.  
 For older releases (before 8.20.0), two versions were provided: one with ECH support and one without.
 
-- `curl-linux-ARCH-musl-VERSION`: binaries for Linux, linked with `musl`
-- `curl-linux-ARCH-glibc-VERSION`: binaries for Linux, linked with `glibc`, these binaries may have compatibility issues in certain system environments
+- `curl-linux-ARCH-musl-VERSION`: binaries for Linux, linked with `musl` (**recommended**)
+- `curl-linux-ARCH-glibc-VERSION`: binaries for Linux, linked with `glibc`, see [Known issues](#known-issues) for its limitations
 - `curl-linux-ARCH-dev-VERSION`: binaries, headers and static library archives for Linux, linked with `musl`(after curl v8.2.1)
 - `curl-macOS-ARCH-VERSION`: binaries for macOS
 - `curl-macOS-ARCH-dev-VERSION`: binaries, headers and static library archives for macOS
@@ -47,10 +47,24 @@ For older releases (before 8.20.0), two versions were provided: one with ECH sup
 
 A release tagged `VERSION-N` (e.g. `8.23.0-1`) is a rebuild of the same cURL version, e.g. to pick up an updated CA bundle or a security fix in a dependency. It supersedes `VERSION` and any earlier revisions.
 
-## Known issue
-For Linux glibc versions, if your system’s `/etc/nsswitch.conf` file is configured with `passwd: compat`, `glibc` will attempt to load `libnss_compat.so`, `libnss_nis.so`, `libpthread.so`, etc. These libraries may not be compatible with the statically linked `glibc`, and the program might crash.  
-Currently, there is no good solution for this issue, except for compiling glibc within the script.  
-In this case, it is recommended to use the `musl` version.
+## Known issues
+
+### Linux glibc builds
+
+A statically linked glibc still loads shared libraries from the host for some functions: NSS (`getaddrinfo()`, `getpwuid()`, configured in `/etc/nsswitch.conf`) and `iconv` charset conversion (gconv modules). They bring in the host's `libc.so.6`, and when the host's glibc version differs from the one curl was built with, the program can crash (e.g. on Fedora).
+
+Since the releases after 8.24.0 the glibc binaries avoid all of them:
+
+- host names are resolved by c-ares only, which reads `/etc/hosts` and `/etc/resolv.conf` itself. NSS sources such as `myhostname`, `mdns`, `resolve` (systemd-resolved over D-Bus), `sss` or `ldap` are not consulted;
+- the home directory is taken from `$CURL_HOME`, `$XDG_CONFIG_HOME` or `$HOME` only, not from the passwd database;
+- IDN host names are converted from UTF-8 only: with a non-UTF-8 locale (e.g. `LANG=en_US.ISO-8859-1`) a non-ASCII host name fails with an IDN error.
+
+The `musl` binaries never load host libraries and are recommended. They also resolve names with c-ares only, but read the home directory from `/etc/passwd` when needed. musl supports UTF-8 locales only, so non-UTF-8 IDN input fails there too.
+
+### HTTPS RR lookups and proxies
+
+curl queries the HTTPS resource record (HTTPS RR) of the target host to learn its ALPN (HTTP/3) and ECH settings. This query is sent to the local DNS resolver even when a proxy is used (`-x`, including `socks5h://`), so the name of the target host is visible to the local resolver and the network. With `--doh-url` it goes over DNS-over-HTTPS instead; note that curl connects to the DoH server directly, not through the proxy.  
+When the HTTPS RR advertises `h3`, curl may race HTTP/3 against HTTP/2 and use whichever connects first; use `--http2` or `--http3-only` to pin the protocol.
 
 ## Compile
 
@@ -113,6 +127,8 @@ supported architectures
       -e ARES_VERSION="" \
       -e ENABLE_TRURL="true" \
       -e TRURL_VERSION="" \
+      -e ENABLE_MIMALLOC="" \
+      -e MIMALLOC_VERSION="" \
       debian:latest sh curl-static-cross.sh
   ```
 
@@ -197,6 +213,8 @@ For all `VERSION` variables, leaving them blank will automatically fetch the lat
 - `ARES_VERSION`: The version of c-ares.
 - `TRURL_VERSION`: The version of trurl.
 - `ENABLE_TRURL`: Compile trurl. The default value is `false`, set it to `true` to enable. NOT available for macOS.
+- `ENABLE_MIMALLOC`: Link mimalloc into curl as the malloc implementation, only affects Linux `musl`. Enabled by default, set it to `false` to keep musl's malloc.
+- `MIMALLOC_VERSION`: The version of mimalloc, only affects Linux `musl`.
 - `ENABLE_DEBUG`: Enable curl debugging. The default value is `false`, set it to `true` to enable. This setting appends `--enable-debug` to the curl compilation options.
 
 The compiled files will be saved in the current `release` directory.
@@ -217,7 +235,17 @@ Pull Request and performance test result: https://github.com/stunnel/static-curl
 - The binaries no longer depend on a CA file path from the build machine (e.g. Debian's `/etc/ssl/certs/ca-certificates.crt`), so HTTPS works out of the box on any distro, even without a system CA bundle.
 - Windows builds no longer ship a separate `curl-ca-bundle.crt` file; they use the same embedded bundle.
 - `cacert.pem` is included in each `dev` package, and its SHA256 is recorded in the release notes.
-- You can still override the trust store at runtime with `--cacert` / `--capath` or the `CURL_CA_BUNDLE` / `SSL_CERT_FILE` environment variables.
+- You can still override the trust store at runtime with `--cacert` / `--capath` or the `CURL_CA_BUNDLE` / `SSL_CERT_FILE` / `SSL_CERT_DIR` environment variables.
+- Linux builds after 8.24.0 also trust the OpenSSL hashed certificate directory `/etc/ssl/certs` on top of the embedded bundle when it exists, so CAs installed on the system (e.g. with `update-ca-certificates`) are accepted too. Before, only the x86_64 glibc build did this.
+
+### Linux build changes (releases after 8.24.0)
+
+- **c-ares only DNS**: `--enable-threaded-resolver` is no longer used on Linux, c-ares resolves A/AAAA and HTTPS RR. The `asyn-rr` feature is gone from `curl -V` on Linux. See [Known issues](#linux-glibc-builds).
+- **musl performance**:
+  - on non-x86 arches a memmove() that copies overlapping buffers in chunks is linked into curl. musl's C memmove() copied byte by byte in the case OpenSSL hits on every TLS record, which doubled the CPU time of HTTPS downloads on aarch64;
+  - OpenSSL detects ARM CPU features with `getauxval()` instead of SIGILL probing, which enables the CPU-specific code paths (e.g. AES-GCM on Neoverse V1/V2/N2);
+  - [mimalloc](https://github.com/microsoft/mimalloc) replaces musl's malloc in the curl binary (set `ENABLE_MIMALLOC=false` to disable), avoiding hundreds of mmap/munmap calls per request.
+- **Hardening**: `-fstack-protector-strong` everywhere, `-fcf-protection=full` on x86, `-mbranch-protection=standard` (PAC/BTI) on aarch64, and `-D_FORTIFY_SOURCE=3` for glibc. The glibc binaries are static PIE (like the musl ones), and relative relocations are packed with DT_RELR.
 
 ### ECH enabled by default (cURL release >= 8.20.0)
 
