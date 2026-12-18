@@ -26,12 +26,15 @@
 #     -e LIBUNISTRING_VERSION="" \
 #     -e LIBIDN2_VERSION="" \
 #     -e LIBPSL_VERSION="" \
+#     -e ARES_VERSION="" \
 #     -e BROTLI_VERSION="" \
 #     -e ZSTD_VERSION="" \
 #     -e LIBSSH2_VERSION="" \
 #     -e ENABLE_TRURL="" \
 #     -e TRURL_VERSION="" \
 #     -e LIBC="" \
+#     -e ENABLE_MIMALLOC="" \
+#     -e MIMALLOC_VERSION="" \
 #     -e QBT_MUSL_CROSS_MAKE_VERSION="" \
 #     -e STATIC_LIBRARY=1 \
 #     -e CONTAINER_IMAGE=debian:latest \
@@ -886,6 +889,7 @@ compile_tls() {
         if [ -d "openssl-dev" ]; then
             cd openssl-dev;
             make clean || true;
+            git checkout -- crypto/armcap.c 2>/dev/null || true;  # undo the musl getauxval patch below
             git fetch origin "${OPENSSL_BRANCH}";
             git checkout "${OPENSSL_BRANCH}";
             git pull origin "${OPENSSL_BRANCH}";
@@ -925,6 +929,26 @@ compile_tls() {
     cflags="${CFLAGS}"
     if [ "${ARCH}" = "mips" ] && [ "${LIBC}" != "musl" ]; then
         cflags="${CFLAGS} -D__STDC_NO_ATOMICS__"
+    fi
+
+    # OpenSSL uses getauxval() for ARM CPU feature detection only with glibc, Android or BSD. On
+    # musl it probes the features with SIGILL (7 signals at every start on aarch64), and never reads
+    # the CPU ID, so it misses the per-core code paths, e.g. AES-GCM with EOR3 on Neoverse V1/V2/N2.
+    # musl has getauxval() as well, so turn it on for musl.
+    if [ "${libc_flag}" = "-musl" ] && [ -f crypto/armcap.c ] \
+        && ! grep -q "static-curl: musl getauxval" crypto/armcap.c; then
+        case "${ARCH}" in
+            aarch64|armv*)
+                {
+                    printf '%s\n' '/* static-curl: musl getauxval */' \
+                        '#if defined(__linux__) && !defined(__GLIBC__) && !defined(__ANDROID__)' \
+                        '#include <sys/auxv.h>' \
+                        '#define OSSL_IMPLEMENT_GETAUXVAL' \
+                        '#endif'
+                    cat crypto/armcap.c
+                } > crypto/armcap.c.new
+                mv -f crypto/armcap.c.new crypto/armcap.c ;;
+        esac
     fi
 
     CFLAGS="${cflags}" \
@@ -1067,6 +1091,112 @@ compile_zstd() {
 
     _copy_license ../../../LICENSE zstd
     if [ ! -f "${PREFIX}/lib/libzstd.a" ]; then cp -f lib/libzstd.a "${PREFIX}/lib/libzstd.a"; fi
+}
+
+compile_mimalloc() {
+    # musl's mallocng returns freed memory to the kernel eagerly, so a single HTTPS request makes
+    # hundreds of mmap()/munmap() calls. Link mimalloc into the curl binary as a malloc override.
+    # Set ENABLE_MIMALLOC=false to keep musl's malloc.
+    if [ "${libc_flag}" != "-musl" ]; then
+        return
+    fi
+    case "${ENABLE_MIMALLOC}" in
+        false|0|no|off|n|N) return ;;
+    esac
+
+    echo "Compiling mimalloc, Arch: ${ARCH}" | tee "${RELEASE_DIR}/running"
+    local url obj tag
+    change_dir;
+
+    # mimalloc attaches prebuilt binaries to its releases, build from the tag's source archive.
+    url_from_github microsoft/mimalloc "${MIMALLOC_VERSION}"
+    url="${URL}"
+    tag=$(printf "%s" "${url}" | sed -n 's#^.*/releases/download/\([^/]*\)/.*$#\1#p')
+    if [ -n "${tag}" ]; then
+        url="https://github.com/microsoft/mimalloc/archive/refs/tags/${tag}.tar.gz"
+    fi
+    download_and_extract "${url}"
+
+    # MI_OPT_ARCH=OFF: no -march=armv8.1-a, the binary must run on ARMv8.0 cores (e.g. Cortex-A53/A72).
+    # MI_ALLOW_THP=OFF: no MADV_HUGEPAGE on the arena; with THP "always" it added 4 MiB RSS and
+    # time to every short curl run (MIMALLOC_ALLOW_THP=1 turns it back on at runtime).
+    mkdir -p out;
+    cd out;
+    cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_PROCESSOR="${ARCH}" \
+        -DMI_BUILD_SHARED=OFF -DMI_BUILD_STATIC=OFF -DMI_BUILD_OBJECT=ON -DMI_BUILD_TESTS=OFF \
+        -DMI_OVERRIDE=ON -DMI_LIBC_MUSL=ON -DMI_OPT_ARCH=OFF -DMI_SECURE=OFF -DMI_ALLOW_THP=OFF ..;
+    cmake --build . --config Release --target mimalloc-obj;
+
+    obj=$(find . -name '*.o' -path '*mimalloc-obj*' | head -1)
+    if [ -z "${obj}" ]; then
+        echo "ERROR. mimalloc object file not found"
+        exit 1
+    fi
+    mkdir -p "${DIR}/curl-bin-${ARCH}"
+    cp -f "${obj}" "${DIR}/curl-bin-${ARCH}/mimalloc.o"
+
+    _copy_license ../LICENSE mimalloc;
+}
+
+compile_memmove() {
+    # musl's memmove() is plain C on every arch but x86. When the two buffers overlap and are not
+    # aligned to each other it copies one byte at a time. OpenSSL hits exactly that case on every
+    # TLS record: curl enables read-ahead, and tls_default_read_n() moves the rest of the read
+    # buffer to its start, so on aarch64 more than half of the CPU of a download was spent there.
+    # Link a memmove() into the curl binary that copies overlapping buffers in non-overlapping
+    # memcpy() chunks instead. x86_64 and i686 use musl's assembly memmove and are skipped.
+    if [ "${libc_flag}" != "-musl" ]; then
+        return
+    fi
+    case "${ARCH}" in
+        x86_64|i686) return ;;
+    esac
+
+    echo "Compiling memmove, Arch: ${ARCH}" | tee "${RELEASE_DIR}/running"
+    mkdir -p "${DIR}/curl-bin-${ARCH}"
+    cat > "${DIR}/curl-bin-${ARCH}/memmove.c" <<'EOF_MEMMOVE'
+#include <stddef.h>
+#include <string.h>
+
+void *memmove(void *dest, const void *src, size_t n)
+{
+    unsigned char *d = dest;
+    const unsigned char *s = src;
+    size_t gap;
+
+    if (d == s || n == 0)
+        return dest;
+    gap = d < s ? (size_t)(s - d) : (size_t)(d - s);
+    if (gap >= n)
+        return memcpy(d, s, n);
+    if (gap < 32) {
+        if (d < s)
+            while (n--) *d++ = *s++;
+        else
+            while (n--) d[n] = s[n];
+        return dest;
+    }
+    if (d < s) {
+        while (n >= gap) {
+            memcpy(d, s, gap);
+            d += gap; s += gap; n -= gap;
+        }
+    } else {
+        while (n >= gap) {
+            n -= gap;
+            memcpy(d + n, s + n, gap);
+        }
+    }
+    if (n)
+        memcpy(d, s, n);
+    return dest;
+}
+EOF_MEMMOVE
+
+    # -fno-builtin and -fno-tree-loop-distribute-patterns stop GCC from turning the byte loops
+    # back into memmove() calls.
+    ${CC} ${CFLAGS} -O2 -fPIC -fno-builtin -fno-tree-loop-distribute-patterns \
+        -c "${DIR}/curl-bin-${ARCH}/memmove.c" -o "${DIR}/curl-bin-${ARCH}/memmove.o"
 }
 
 compile_trurl() {
@@ -1233,12 +1363,23 @@ compile_curl() {
     fi
 
     curl_config;
+
+    # Extra objects linked into the curl binary only (not into libcurl), e.g. compile_memmove.
+    # They live outside PREFIX so they do not end up in the dev package.
+    curl_bin_objs=""
+    for obj in "${DIR}/curl-bin-${ARCH}"/*.o; do
+        if [ -f "${obj}" ]; then
+            curl_bin_objs="${curl_bin_objs} ${obj}"
+        fi
+    done
+
     if [ "${ARCH}" = "armv5" ] || [ "${ARCH}" = "armv7l" ] || [ "${ARCH}" = "armv7" ] || [ "${ARCH}" = "mipsel" ] || [ "${ARCH}" = "mips" ] \
         || [ "${ARCH}" = "powerpc" ] || [ "${ARCH}" = "i686" ]; then
         # add -Wno-cast-align to avoid error alignment from 4 to 8
-        make -j "$(nproc)" LDFLAGS="-static -all-static -Wl,-s ${LDFLAGS}" CFLAGS="-Wno-cast-align ${CFLAGS}";
+        make -j "$(nproc)" LDFLAGS="-static -all-static -Wl,-s ${LDFLAGS}" CFLAGS="-Wno-cast-align ${CFLAGS}" \
+            CURL_LDFLAGS_BIN="${curl_bin_objs}";
     else
-        make -j "$(nproc)" LDFLAGS="-static -all-static -Wl,-s ${LDFLAGS}";
+        make -j "$(nproc)" LDFLAGS="-static -all-static -Wl,-s ${LDFLAGS}" CURL_LDFLAGS_BIN="${curl_bin_objs}";
     fi
 
     _copy_license COPYING curl;
@@ -1345,9 +1486,13 @@ _build_in_docker() {
         -e LIBSSH2_VERSION="${LIBSSH2_VERSION}" \
         -e LIBUNISTRING_VERSION="${LIBUNISTRING_VERSION}" \
         -e LIBIDN2_VERSION="${LIBIDN2_VERSION}" \
+        -e LIBPSL_VERSION="${LIBPSL_VERSION}" \
+        -e ARES_VERSION="${ARES_VERSION}" \
         -e ENABLE_TRURL="${ENABLE_TRURL}" \
         -e TRURL_VERSION="${TRURL_VERSION}" \
         -e LIBC="${LIBC}" \
+        -e ENABLE_MIMALLOC="${ENABLE_MIMALLOC}" \
+        -e MIMALLOC_VERSION="${MIMALLOC_VERSION}" \
         -e QBT_MUSL_CROSS_MAKE_VERSION="${QBT_MUSL_CROSS_MAKE_VERSION}" \
         -e STATIC_LIBRARY="${STATIC_LIBRARY}" \
         "${container_image}" sh "${RELEASE_DIR}/${base_name}" 2>&1
@@ -1381,6 +1526,8 @@ compile() {
     compile_ngtcp2;
     compile_nghttp2;
     compile_brotli;
+    compile_mimalloc;
+    compile_memmove;
     compile_curl;
     compile_trurl;
 

@@ -168,6 +168,8 @@ jobs:
           echo "ENABLE_TRURL=${{ vars.ENABLE_TRURL_MUSL }}" >> $GITHUB_ENV
           echo "TRURL_VERSION=${{ vars.TRURL_VERSION }}" >> $GITHUB_ENV
           echo "LIBC=musl" >> $GITHUB_ENV
+          echo "ENABLE_MIMALLOC=${{ vars.ENABLE_MIMALLOC_MUSL }}" >> $GITHUB_ENV
+          echo "MIMALLOC_VERSION=${{ vars.MIMALLOC_VERSION }}" >> $GITHUB_ENV
           echo "QBT_MUSL_CROSS_MAKE_VERSION=${{ vars.QBT_MUSL_CROSS_MAKE_VERSION }}" >> $GITHUB_ENV
           echo "STATIC_LIBRARY=1" >> $GITHUB_ENV
           echo "CONTAINER_IMAGE=debian:latest" >> $GITHUB_ENV
