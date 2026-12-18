@@ -1155,6 +1155,11 @@ curl_config() {
         autoreconf -fi;
     fi
 
+    # Resolve every name with c-ares only; it reads /etc/hosts and /etc/resolv.conf by itself.
+    # Adding --enable-threaded-resolver would make curl call the libc getaddrinfo() for A/AAAA
+    # (c-ares would only do HTTPS RR). In a static glibc binary getaddrinfo() goes through NSS,
+    # which dlopen()s the host's libnss_*.so and libc.so.6. On a host with another glibc version
+    # that crashes, e.g. Fedora's nss-myhostname.
     ./configure \
         --host="${TARGET}" \
         --prefix="${PREFIX}" \
@@ -1175,7 +1180,7 @@ curl_config() {
         --enable-alt-svc --enable-websockets \
         --enable-ipv6 --enable-unix-sockets --enable-socketpair \
         --enable-headers-api --enable-versioned-symbols \
-        --enable-threaded-resolver --enable-optimize \
+        --enable-optimize \
         --enable-warnings --enable-libcurl-option \
         --enable-dict --enable-netrc \
         --enable-bearer-auth "${enable_tls_srp}" --enable-dnsshuffle \
