@@ -352,6 +352,11 @@ build_flags() {
             /*) export CFLAGS="${CFLAGS} -fPIE" LDFLAGS="${LDFLAGS} -static-pie" ;;
         esac
     fi
+
+    # Pack the relative relocations of the static PIE into DT_RELR (musl >= 1.2.4, glibc >= 2.36,
+    # binutils >= 2.38): the aarch64 musl binary carried 738 KB of RELA relocations, all of them
+    # applied at every start. A non-PIE link ignores the option.
+    export LDFLAGS="${LDFLAGS} -Wl,-z,pack-relative-relocs"
 }
 
 _get_github() {
