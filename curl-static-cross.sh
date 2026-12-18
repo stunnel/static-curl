@@ -26,6 +26,7 @@
 #     -e LIBUNISTRING_VERSION="" \
 #     -e LIBIDN2_VERSION="" \
 #     -e LIBPSL_VERSION="" \
+#     -e ARES_VERSION="" \
 #     -e BROTLI_VERSION="" \
 #     -e ZSTD_VERSION="" \
 #     -e LIBSSH2_VERSION="" \
@@ -1318,6 +1319,8 @@ _build_in_docker() {
         -e LIBSSH2_VERSION="${LIBSSH2_VERSION}" \
         -e LIBUNISTRING_VERSION="${LIBUNISTRING_VERSION}" \
         -e LIBIDN2_VERSION="${LIBIDN2_VERSION}" \
+        -e LIBPSL_VERSION="${LIBPSL_VERSION}" \
+        -e ARES_VERSION="${ARES_VERSION}" \
         -e ENABLE_TRURL="${ENABLE_TRURL}" \
         -e TRURL_VERSION="${TRURL_VERSION}" \
         -e LIBC="${LIBC}" \
