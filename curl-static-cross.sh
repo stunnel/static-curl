@@ -332,6 +332,15 @@ build_flags() {
         hardening="${hardening} -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3"
     fi
     export CFLAGS="${CFLAGS} ${hardening}"
+
+    # Static PIE, so the kernel loads the program at a random address (ASLR). musl-cross-make
+    # already links static-pie; build the glibc binary the same way when the C library ships the
+    # static-pie start file rcrt1.o for this arch.
+    if [ "${libc_flag}" = "-glibc" ]; then
+        case "$(${CC} -print-file-name=rcrt1.o)" in
+            /*) export CFLAGS="${CFLAGS} -fPIE" LDFLAGS="${LDFLAGS} -static-pie" ;;
+        esac
+    fi
 }
 
 _get_github() {
