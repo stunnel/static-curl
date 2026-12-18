@@ -228,7 +228,8 @@ Pull Request and performance test result: https://github.com/stunnel/static-curl
 ### Platform-specific features
 
 - **Windows**: built with `--enable-sspi` and `--enable-windows-unicode` (SSPI authentication and Unicode file names/arguments).
-- **macOS**: built with `--with-apple-sectrust` and `--enable-ca-native`, so certificates can also be verified via the Apple Security framework / system keychain. (cURL release > 8.22.0)
+  - Certificates are verified against the embedded CA bundle by default, or against a `curl-ca-bundle.crt` that curl finds next to `curl.exe` or in `PATH`. Pass `--ca-native` (or put `ca-native` in `_curlrc`) to also trust the Windows certificate store (ROOT and CA), e.g. for corporate or locally installed root CAs.
+- **macOS**: built with `--with-apple-sectrust` and `--enable-ca-native` (cURL release > 8.22.0), so certificates can be verified via the Apple Security framework / system keychain. This is not the default: the curl tool always loads the embedded CA bundle, and libcurl only uses the native store by itself when no CA bundle is set. Pass `--ca-native` (or put `ca-native` in `~/.curlrc`) to also trust the keychain: certificates the embedded bundle cannot verify are then checked with SecTrust, e.g. for corporate or locally installed root CAs.
 
 ### Other changes
 
