@@ -33,6 +33,8 @@
 #     -e ENABLE_TRURL="" \
 #     -e TRURL_VERSION="" \
 #     -e LIBC="" \
+#     -e ENABLE_MIMALLOC="" \
+#     -e MIMALLOC_VERSION="" \
 #     -e QBT_MUSL_CROSS_MAKE_VERSION="" \
 #     -e STATIC_LIBRARY=1 \
 #     -e CONTAINER_IMAGE=debian:latest \
@@ -1082,6 +1084,51 @@ compile_zstd() {
     if [ ! -f "${PREFIX}/lib/libzstd.a" ]; then cp -f lib/libzstd.a "${PREFIX}/lib/libzstd.a"; fi
 }
 
+compile_mimalloc() {
+    # musl's mallocng returns freed memory to the kernel eagerly, so a single HTTPS request makes
+    # hundreds of mmap()/munmap() calls. Link mimalloc into the curl binary as a malloc override.
+    # Set ENABLE_MIMALLOC=false to keep musl's malloc.
+    if [ "${libc_flag}" != "-musl" ]; then
+        return
+    fi
+    case "${ENABLE_MIMALLOC}" in
+        false|0|no|off|n|N) return ;;
+    esac
+
+    echo "Compiling mimalloc, Arch: ${ARCH}" | tee "${RELEASE_DIR}/running"
+    local url obj tag
+    change_dir;
+
+    # mimalloc attaches prebuilt binaries to its releases, build from the tag's source archive.
+    url_from_github microsoft/mimalloc "${MIMALLOC_VERSION}"
+    url="${URL}"
+    tag=$(printf "%s" "${url}" | sed -n 's#^.*/releases/download/\([^/]*\)/.*$#\1#p')
+    if [ -n "${tag}" ]; then
+        url="https://github.com/microsoft/mimalloc/archive/refs/tags/${tag}.tar.gz"
+    fi
+    download_and_extract "${url}"
+
+    # MI_OPT_ARCH=OFF: no -march=armv8.1-a, the binary must run on ARMv8.0 cores (e.g. Cortex-A53/A72).
+    # MI_ALLOW_THP=OFF: no MADV_HUGEPAGE on the arena; with THP "always" it added 4 MiB RSS and
+    # time to every short curl run (MIMALLOC_ALLOW_THP=1 turns it back on at runtime).
+    mkdir -p out;
+    cd out;
+    cmake -DCMAKE_BUILD_TYPE=Release -DCMAKE_SYSTEM_PROCESSOR="${ARCH}" \
+        -DMI_BUILD_SHARED=OFF -DMI_BUILD_STATIC=OFF -DMI_BUILD_OBJECT=ON -DMI_BUILD_TESTS=OFF \
+        -DMI_OVERRIDE=ON -DMI_LIBC_MUSL=ON -DMI_OPT_ARCH=OFF -DMI_SECURE=OFF -DMI_ALLOW_THP=OFF ..;
+    cmake --build . --config Release --target mimalloc-obj;
+
+    obj=$(find . -name '*.o' -path '*mimalloc-obj*' | head -1)
+    if [ -z "${obj}" ]; then
+        echo "ERROR. mimalloc object file not found"
+        exit 1
+    fi
+    mkdir -p "${DIR}/curl-bin-${ARCH}"
+    cp -f "${obj}" "${DIR}/curl-bin-${ARCH}/mimalloc.o"
+
+    _copy_license ../LICENSE mimalloc;
+}
+
 compile_memmove() {
     # musl's memmove() is plain C on every arch but x86. When the two buffers overlap and are not
     # aligned to each other it copies one byte at a time. OpenSSL hits exactly that case on every
@@ -1435,6 +1482,8 @@ _build_in_docker() {
         -e ENABLE_TRURL="${ENABLE_TRURL}" \
         -e TRURL_VERSION="${TRURL_VERSION}" \
         -e LIBC="${LIBC}" \
+        -e ENABLE_MIMALLOC="${ENABLE_MIMALLOC}" \
+        -e MIMALLOC_VERSION="${MIMALLOC_VERSION}" \
         -e QBT_MUSL_CROSS_MAKE_VERSION="${QBT_MUSL_CROSS_MAKE_VERSION}" \
         -e STATIC_LIBRARY="${STATIC_LIBRARY}" \
         "${container_image}" sh "${RELEASE_DIR}/${base_name}" 2>&1
@@ -1468,6 +1517,7 @@ compile() {
     compile_ngtcp2;
     compile_nghttp2;
     compile_brotli;
+    compile_mimalloc;
     compile_memmove;
     compile_curl;
     compile_trurl;
