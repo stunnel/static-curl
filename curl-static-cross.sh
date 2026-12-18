@@ -326,6 +326,25 @@ arch_variants() {
     fi
 }
 
+build_flags() {
+    # Hardening flags for every library and for curl:
+    #  - stack protector for functions with local arrays or address-taken locals;
+    #  - x86: CET (IBT + shadow stack) markers; aarch64: PAC return addresses and BTI landing pads.
+    #    Both are no-ops on CPUs without the feature, and the linker drops the CET/BTI property
+    #    note when an input object lacks it (e.g. musl's libc.a), so nothing is enforced then;
+    #  - glibc: _FORTIFY_SOURCE=3 (musl has no fortified headers).
+    local hardening
+    hardening="-fstack-protector-strong"
+    case "${ARCH}" in
+        x86_64|i686) hardening="${hardening} -fcf-protection=full" ;;
+        aarch64)     hardening="${hardening} -mbranch-protection=standard" ;;
+    esac
+    if [ "${libc_flag}" = "-glibc" ]; then
+        hardening="${hardening} -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3"
+    fi
+    export CFLAGS="${CFLAGS} ${hardening}"
+}
+
 _get_github() {
     local repo release_file auth_header status_code per_page found
     repo=$1
@@ -1452,6 +1471,7 @@ _build_in_docker() {
 compile() {
     echo "Compiling for ${ARCH}"
     arch_variants;
+    build_flags;
 
     compile_tls;
     if [ "${ZLIB_LIB}" = "zlib-ng" ]; then
