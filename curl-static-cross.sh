@@ -876,6 +876,7 @@ compile_tls() {
         if [ -d "openssl-dev" ]; then
             cd openssl-dev;
             make clean || true;
+            git checkout -- crypto/armcap.c 2>/dev/null || true;  # undo the musl getauxval patch below
             git fetch origin "${OPENSSL_BRANCH}";
             git checkout "${OPENSSL_BRANCH}";
             git pull origin "${OPENSSL_BRANCH}";
@@ -915,6 +916,26 @@ compile_tls() {
     cflags="${CFLAGS}"
     if [ "${ARCH}" = "mips" ] && [ "${LIBC}" != "musl" ]; then
         cflags="${CFLAGS} -D__STDC_NO_ATOMICS__"
+    fi
+
+    # OpenSSL uses getauxval() for ARM CPU feature detection only with glibc, Android or BSD. On
+    # musl it probes the features with SIGILL (7 signals at every start on aarch64), and never reads
+    # the CPU ID, so it misses the per-core code paths, e.g. AES-GCM with EOR3 on Neoverse V1/V2/N2.
+    # musl has getauxval() as well, so turn it on for musl.
+    if [ "${libc_flag}" = "-musl" ] && [ -f crypto/armcap.c ] \
+        && ! grep -q "static-curl: musl getauxval" crypto/armcap.c; then
+        case "${ARCH}" in
+            aarch64|armv*)
+                {
+                    printf '%s\n' '/* static-curl: musl getauxval */' \
+                        '#if defined(__linux__) && !defined(__GLIBC__) && !defined(__ANDROID__)' \
+                        '#include <sys/auxv.h>' \
+                        '#define OSSL_IMPLEMENT_GETAUXVAL' \
+                        '#endif'
+                    cat crypto/armcap.c
+                } > crypto/armcap.c.new
+                mv -f crypto/armcap.c.new crypto/armcap.c ;;
+        esac
     fi
 
     CFLAGS="${cflags}" \
