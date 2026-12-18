@@ -312,6 +312,16 @@ arch_variants() {
             export CC="clang-${CLANG_VERSION}" CXX="clang++-${CLANG_VERSION}"
         fi
     fi
+
+    # In a static glibc binary iconv_open() dlopen()s the host's gconv modules (and with them the
+    # host's libc.so.6) for every charset but a few built-in ones. With another glibc version on the
+    # host that fails or crashes, e.g. IDN hostnames under an ISO-8859-1 locale. Build the IDN
+    # libraries without iconv for glibc: UTF-8 input keeps working, other locale charsets fail
+    # cleanly. musl has iconv built in.
+    no_iconv=""
+    if [ "${libc_flag}" = "-glibc" ]; then
+        no_iconv="am_cv_func_iconv=no"
+    fi
 }
 
 _get_github() {
@@ -804,7 +814,7 @@ compile_libunistring() {
     download_and_extract "${url}"
 
     ./configure --host "${TARGET}" --prefix="${PREFIX}" --disable-rpath --disable-shared \
-        --disable-dependency-tracking --enable-year2038;
+        --disable-dependency-tracking --enable-year2038 "${no_iconv}";
     make -C lib -j "$(nproc)";  # # use `-C lib` to skip tests for musl libc
     make -C lib install;
 
@@ -825,7 +835,7 @@ compile_libidn2() {
         --host "${TARGET}" \
         --with-libunistring-prefix="${PREFIX}" \
         --prefix="${PREFIX}" \
-        --disable-shared;
+        --disable-shared "${no_iconv}";
     make -j "$(nproc)";
     make install;
 
@@ -843,7 +853,7 @@ compile_libpsl() {
 
     LDFLAGS="${LDFLAGS} --static" \
       ./configure --host="${TARGET}" --prefix="${PREFIX}" \
-        --enable-static --enable-shared=no --enable-builtin --disable-runtime;
+        --enable-static --enable-shared=no --enable-builtin --disable-runtime "${no_iconv}";
 
     make -j "$(nproc)" LDFLAGS="-static -all-static -Wl,-s ${LDFLAGS}";
     make install;
@@ -1096,9 +1106,20 @@ _curl_version_ge() {
 curl_config() {
     echo "Configuring curl, Arch: ${ARCH}" | tee "${RELEASE_DIR}/running"
     local with_ech ac_cv_header_stdatomic_h enable_smb enable_ntlm enable_proxy_http3 enable_tls_srp enable_httpsig
+    local ac_cv_func_getpwuid ac_cv_func_getpwuid_r
 
     if [ "${ARCH}" = "mips" ] && [ "${LIBC}" != "musl" ]; then
         ac_cv_header_stdatomic_h="ac_cv_header_stdatomic_h=no"
+    fi
+
+    # In a static glibc binary getpwuid()/getpwuid_r() go through NSS and dlopen() the host's
+    # libnss_*.so and libc.so.6, which crashes when the host glibc differs (e.g. Fedora, non-root).
+    # curl only uses them to find the home directory when curlrc, .netrc or .ssh/known_hosts is
+    # not found under $CURL_HOME, $XDG_CONFIG_HOME or $HOME, so build the glibc binary without them.
+    # musl reads /etc/passwd directly and keeps them.
+    if [ "${libc_flag}" = "-glibc" ]; then
+        ac_cv_func_getpwuid="ac_cv_func_getpwuid=no"
+        ac_cv_func_getpwuid_r="ac_cv_func_getpwuid_r=no"
     fi
 
     # Resolve OpenSSL 4.x compatibility issues where API returns 'const' pointers.
@@ -1155,6 +1176,11 @@ curl_config() {
         autoreconf -fi;
     fi
 
+    # Resolve every name with c-ares only; it reads /etc/hosts and /etc/resolv.conf by itself.
+    # Adding --enable-threaded-resolver would make curl call the libc getaddrinfo() for A/AAAA
+    # (c-ares would only do HTTPS RR). In a static glibc binary getaddrinfo() goes through NSS,
+    # which dlopen()s the host's libnss_*.so and libc.so.6. On a host with another glibc version
+    # that crashes, e.g. Fedora's nss-myhostname.
     ./configure \
         --host="${TARGET}" \
         --prefix="${PREFIX}" \
@@ -1164,6 +1190,7 @@ curl_config() {
         --with-libidn2 --with-libssh2 \
         "${with_ech}" \
         "${ac_cv_header_stdatomic_h}" \
+        "${ac_cv_func_getpwuid}" "${ac_cv_func_getpwuid_r}" \
         --enable-hsts --enable-mime --enable-cookies \
         --enable-http-auth --enable-manual \
         --enable-proxy "${enable_proxy_http3}" \
@@ -1175,7 +1202,7 @@ curl_config() {
         --enable-alt-svc --enable-websockets \
         --enable-ipv6 --enable-unix-sockets --enable-socketpair \
         --enable-headers-api --enable-versioned-symbols \
-        --enable-threaded-resolver --enable-optimize \
+        --enable-optimize \
         --enable-warnings --enable-libcurl-option \
         --enable-dict --enable-netrc \
         --enable-bearer-auth "${enable_tls_srp}" --enable-dnsshuffle \
