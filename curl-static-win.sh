@@ -106,16 +106,21 @@ install_packages() {
 
 configure_toolchain() {
     echo "Configuring compile toolchain, Arch: ${ARCH}" | tee "${RELEASE_DIR}/running"
-    local mingw_path
+    local mingw_path hardening
     mingw_path="/opt/llvm-mingw"
+
+    # Hardening, on top of the ASLR/high-entropy-VA/DEP that lld sets by default:
+    #  - Control Flow Guard (-mguard=cf at compile and link time; llvm-mingw's runtime is CFG-aware);
+    #  - stack protector and _FORTIFY_SOURCE=3, the clang MinGW driver links libssp for them.
+    hardening="-fstack-protector-strong -mguard=cf"
 
     export CC="${ARCH}-w64-mingw32-clang" \
            CXX="${ARCH}-w64-mingw32-clang++" \
            LD="${mingw_path}/bin/${ARCH}-w64-mingw32-ld" \
            STRIP="${mingw_path}/bin/${ARCH}-w64-mingw32-strip" \
-           CFLAGS="-O3" \
+           CFLAGS="-O3 ${hardening} -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3" \
            CPPFLAGS="-I${mingw_path}/generic-w64-mingw32/include -I${mingw_path}/${ARCH}-w64-mingw32/include ${CPPFLAGS}" \
-           LDFLAGS="-L${mingw_path}/${ARCH}-w64-mingw32/lib --ld-path=${mingw_path}/bin/${ARCH}-w64-mingw32-ld ${LDFLAGS}";
+           LDFLAGS="-L${mingw_path}/${ARCH}-w64-mingw32/lib --ld-path=${mingw_path}/bin/${ARCH}-w64-mingw32-ld ${hardening} ${LDFLAGS}";
 }
 
 arch_variants() {
