@@ -312,6 +312,7 @@ arch_variants() {
         else
             export CC="clang-${CLANG_VERSION}" CXX="clang++-${CLANG_VERSION}"
         fi
+        export CFLAGS="-O3"
     fi
 
     # In a static glibc binary iconv_open() dlopen()s the host's gconv modules (and with them the
