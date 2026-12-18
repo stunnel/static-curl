@@ -314,6 +314,7 @@ arch_variants() {
         else
             export CC="clang-${CLANG_VERSION}" CXX="clang++-${CLANG_VERSION}"
         fi
+        export CFLAGS="-O3"
     fi
 
     # In a static glibc binary iconv_open() dlopen()s the host's gconv modules (and with them the
@@ -325,6 +326,39 @@ arch_variants() {
     if [ "${libc_flag}" = "-glibc" ]; then
         no_iconv="am_cv_func_iconv=no"
     fi
+}
+
+build_flags() {
+    # Hardening flags for every library and for curl:
+    #  - stack protector for functions with local arrays or address-taken locals;
+    #  - x86: CET (IBT + shadow stack) markers; aarch64: PAC return addresses and BTI landing pads.
+    #    Both are no-ops on CPUs without the feature, and the linker drops the CET/BTI property
+    #    note when an input object lacks it (e.g. musl's libc.a), so nothing is enforced then;
+    #  - glibc: _FORTIFY_SOURCE=3 (musl has no fortified headers).
+    local hardening
+    hardening="-fstack-protector-strong"
+    case "${ARCH}" in
+        x86_64|i686) hardening="${hardening} -fcf-protection=full" ;;
+        aarch64)     hardening="${hardening} -mbranch-protection=standard" ;;
+    esac
+    if [ "${libc_flag}" = "-glibc" ]; then
+        hardening="${hardening} -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3"
+    fi
+    export CFLAGS="${CFLAGS} ${hardening}"
+
+    # Static PIE, so the kernel loads the program at a random address (ASLR). musl-cross-make
+    # already links static-pie; build the glibc binary the same way when the C library ships the
+    # static-pie start file rcrt1.o for this arch.
+    if [ "${libc_flag}" = "-glibc" ]; then
+        case "$(${CC} -print-file-name=rcrt1.o)" in
+            /*) export CFLAGS="${CFLAGS} -fPIE" LDFLAGS="${LDFLAGS} -static-pie" ;;
+        esac
+    fi
+
+    # Pack the relative relocations of the static PIE into DT_RELR (musl >= 1.2.4, glibc >= 2.36,
+    # binutils >= 2.38): the aarch64 musl binary carried 738 KB of RELA relocations, all of them
+    # applied at every start. A non-PIE link ignores the option.
+    export LDFLAGS="${LDFLAGS} -Wl,-z,pack-relative-relocs"
 }
 
 _get_github() {
@@ -1516,6 +1550,7 @@ _build_in_docker() {
 compile() {
     echo "Compiling for ${ARCH}"
     arch_variants;
+    build_flags;
 
     compile_tls;
     if [ "${ZLIB_LIB}" = "zlib-ng" ]; then
