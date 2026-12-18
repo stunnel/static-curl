@@ -998,6 +998,9 @@ curl_config() {
         enable_httpsig="--enable-httpsig"
     fi
 
+    # --enable-ca-search-safe: without it curl.exe looks for curl-ca-bundle.crt with SearchPath(),
+    # i.e. also in the current directory and in PATH, and a file found there replaces the embedded
+    # CA bundle. With it, curl only looks next to curl.exe. (cURL >= 8.11.0, ignored by older versions.)
     if [ ! -f configure ]; then
         autoreconf -fi;
     fi
@@ -1030,7 +1033,7 @@ curl_config() {
         --enable-bearer-auth "${enable_tls_srp}" --enable-dnsshuffle \
         --enable-get-easy-options --enable-progress-meter \
         --enable-sspi --enable-windows-unicode \
-        --with-ca-embed="${CACERT_FILE}" \
+        --with-ca-embed="${CACERT_FILE}" --enable-ca-search-safe \
         --enable-ares --enable-httpsrr --enable-ipfs "${enable_httpsig}" \
         --disable-ldap --disable-ldaps --enable-ssls-export \
         "${ENABLE_DEBUG}";
