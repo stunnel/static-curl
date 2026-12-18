@@ -312,6 +312,16 @@ arch_variants() {
             export CC="clang-${CLANG_VERSION}" CXX="clang++-${CLANG_VERSION}"
         fi
     fi
+
+    # In a static glibc binary iconv_open() dlopen()s the host's gconv modules (and with them the
+    # host's libc.so.6) for every charset but a few built-in ones. With another glibc version on the
+    # host that fails or crashes, e.g. IDN hostnames under an ISO-8859-1 locale. Build the IDN
+    # libraries without iconv for glibc: UTF-8 input keeps working, other locale charsets fail
+    # cleanly. musl has iconv built in.
+    no_iconv=""
+    if [ "${libc_flag}" = "-glibc" ]; then
+        no_iconv="am_cv_func_iconv=no"
+    fi
 }
 
 _get_github() {
@@ -804,7 +814,7 @@ compile_libunistring() {
     download_and_extract "${url}"
 
     ./configure --host "${TARGET}" --prefix="${PREFIX}" --disable-rpath --disable-shared \
-        --disable-dependency-tracking --enable-year2038;
+        --disable-dependency-tracking --enable-year2038 "${no_iconv}";
     make -C lib -j "$(nproc)";  # # use `-C lib` to skip tests for musl libc
     make -C lib install;
 
@@ -825,7 +835,7 @@ compile_libidn2() {
         --host "${TARGET}" \
         --with-libunistring-prefix="${PREFIX}" \
         --prefix="${PREFIX}" \
-        --disable-shared;
+        --disable-shared "${no_iconv}";
     make -j "$(nproc)";
     make install;
 
@@ -843,7 +853,7 @@ compile_libpsl() {
 
     LDFLAGS="${LDFLAGS} --static" \
       ./configure --host="${TARGET}" --prefix="${PREFIX}" \
-        --enable-static --enable-shared=no --enable-builtin --disable-runtime;
+        --enable-static --enable-shared=no --enable-builtin --disable-runtime "${no_iconv}";
 
     make -j "$(nproc)" LDFLAGS="-static -all-static -Wl,-s ${LDFLAGS}";
     make install;
