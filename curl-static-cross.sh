@@ -1005,13 +1005,19 @@ compile_tls() {
         esac
     fi
 
+    # Pass --static (a compiler flag that ends up on every link line), but not -static: Configure
+    # treats -static as "disable pic and threads", and no-pic makes it pick the non-PIC cast-586.S on
+    # i686, which cannot be linked into a static PIE ("read-only segment has dynamic relocations").
+    # Keep the rest of what -static implied: no-threads (the "threads" option given here before had
+    # no effect; enabling threads needs libatomic on i686 at least) and no-module (built-in legacy
+    # provider, no loadable modules such as test/p_test.so, which fails to link with --static).
     CFLAGS="${cflags}" \
     ./Configure \
         ${OPENSSL_ARCH} \
         -fPIC \
         --prefix="${PREFIX}" \
         --openssldir=/opt/static-curl/ssl \
-        threads no-shared \
+        no-threads no-shared no-module \
         ${no_pie_tests_asm} \
         ${no_hw_padlock} \
         ${EC_NISTP_64_GCC_128} \
@@ -1020,7 +1026,7 @@ compile_tls() {
         ${ssl3} \
         enable-des enable-rc4 \
         enable-weak-ssl-ciphers \
-        --static -static;
+        --static;
 
     make -j "$(nproc)";
     make install_sw;
