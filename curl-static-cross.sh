@@ -1024,6 +1024,18 @@ compile_tls() {
         cflags="${CFLAGS} -D__STDC_NO_ATOMICS__"
     fi
 
+    # clang's integrated assembler expands the "la" macro of OpenSSL's 32-bit MIPS assembly (PIC,
+    # .cpload) into "lw reg, %got(sym)($gp)" only and drops the "addiu reg, reg, %lo(sym)" that GNU as
+    # adds for local symbols. aes-mips.S and sha256-mips.S then read their tables from a wrong
+    # address: AES and SHA-256 give wrong results and every TLS handshake fails ("bad decrypt"), or
+    # crashes on mipsel. Assemble with GNU as (binutils-mips*-linux-gnu) instead.
+    case "${ARCH}" in
+        mips|mipsel)
+            case "${CC}" in
+                clang*) cflags="${cflags} -fno-integrated-as" ;;
+            esac ;;
+    esac
+
     # OpenSSL uses getauxval() for ARM CPU feature detection only with glibc, Android or BSD. On
     # musl it probes the features with SIGILL (7 signals at every start on aarch64), and never reads
     # the CPU ID, so it misses the per-core code paths, e.g. AES-GCM with EOR3 on Neoverse V1/V2/N2.
