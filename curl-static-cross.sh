@@ -356,7 +356,46 @@ build_flags() {
     # Pack the relative relocations of the static PIE into DT_RELR (musl >= 1.2.4, glibc >= 2.36,
     # binutils >= 2.38): the aarch64 musl binary carried 738 KB of RELA relocations, all of them
     # applied at every start. A non-PIE link ignores the option.
-    export LDFLAGS="${LDFLAGS} -Wl,-z,pack-relative-relocs"
+    # Only add it when the linker takes it silently: ld for e.g. powerpc, mips and armv7 ignores it
+    # with a warning, and libtool's "static flag -static works" check fails on any linker output
+    # that a plain link does not print. On powerpc (whose plain link prints "skipping incompatible
+    # libgcc_s.so.1") libtool then dropped -all-static and linked curl dynamically.
+    if _ldflag_silent "-Wl,-z,pack-relative-relocs"; then
+        export LDFLAGS="${LDFLAGS} -Wl,-z,pack-relative-relocs"
+    else
+        echo "Linker for ${ARCH} does not support -z pack-relative-relocs, not using it"
+    fi
+}
+
+_ldflag_silent() {
+    # Return 0 if linking a test program with the flag $1 succeeds and prints exactly what the same
+    # link without it prints, the way libtool judges linker flags.
+    local flag tmp_dir out_plain out_flag result
+    flag=$1
+    tmp_dir=$(mktemp -d)
+    printf 'int main(void) { return 0; }\n' > "${tmp_dir}/conftest.c"
+    result=1
+    if out_plain=$(${CC} ${CFLAGS} ${LDFLAGS} "${tmp_dir}/conftest.c" -o "${tmp_dir}/conftest" 2>&1) \
+        && out_flag=$(${CC} ${CFLAGS} ${LDFLAGS} "${flag}" "${tmp_dir}/conftest.c" -o "${tmp_dir}/conftest" 2>&1) \
+        && [ "${out_plain}" = "${out_flag}" ]; then
+        result=0
+    fi
+    rm -rf "${tmp_dir}"
+    return ${result}
+}
+
+_assert_static() {
+    # Fail the build if $1 needs a program interpreter or shared libraries. libtool silently links
+    # dynamically when its configure check decides that -static does not work.
+    local bin
+    bin=$1
+    if readelf -lW "${bin}" | grep -q 'Requesting program interpreter' \
+        || readelf -dW "${bin}" 2>/dev/null | grep -q '(NEEDED)'; then
+        echo "ERROR. ${bin} is not statically linked:"
+        readelf -lW "${bin}" | grep 'Requesting program interpreter' || true
+        readelf -dW "${bin}" | grep '(NEEDED)' || true
+        exit 1
+    fi
 }
 
 _get_github() {
@@ -1374,9 +1413,11 @@ install_curl() {
     mkdir -p "${RELEASE_DIR}/release/bin/"
 
     ls -l "${PREFIX}/bin/curl";
+    _assert_static "${PREFIX}/bin/curl";
     cp -pf "${PREFIX}/bin/curl" "${RELEASE_DIR}/release/bin/curl-linux-${ARCH}${libc_flag}";
     if [ -f "${PREFIX}/bin/trurl" ]; then
         ls -l "${PREFIX}/bin/trurl";
+        _assert_static "${PREFIX}/bin/trurl";
         cp -pf "${PREFIX}/bin/trurl" "${RELEASE_DIR}/release/bin/trurl-linux-${ARCH}${libc_flag}";
     fi
 
