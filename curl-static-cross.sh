@@ -1363,6 +1363,14 @@ compile_curl() {
             curl_bin_objs="${curl_bin_objs} ${obj}"
         fi
     done
+    # mimalloc uses 64-bit atomics. armv5, mips, mipsel and powerpc have no instructions for them, so
+    # gcc emits __atomic_*_8 calls, which libatomic implements. Unused members are not linked in on
+    # the other arches.
+    if [ -f "${DIR}/curl-bin-${ARCH}/mimalloc.o" ]; then
+        case "$(${CC} -print-file-name=libatomic.a)" in
+            /*) curl_bin_objs="${curl_bin_objs} -latomic" ;;
+        esac
+    fi
 
     if [ "${ARCH}" = "armv5" ] || [ "${ARCH}" = "armv7l" ] || [ "${ARCH}" = "armv7" ] || [ "${ARCH}" = "mipsel" ] || [ "${ARCH}" = "mips" ] \
         || [ "${ARCH}" = "powerpc" ] || [ "${ARCH}" = "i686" ]; then
