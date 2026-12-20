@@ -314,6 +314,7 @@ arch_variants() {
         else
             export CC="clang-${CLANG_VERSION}" CXX="clang++-${CLANG_VERSION}"
         fi
+        export CFLAGS="-O3"
     fi
 
     # In a static glibc binary iconv_open() dlopen()s the host's gconv modules (and with them the
@@ -324,6 +325,78 @@ arch_variants() {
     no_iconv=""
     if [ "${libc_flag}" = "-glibc" ]; then
         no_iconv="am_cv_func_iconv=no"
+    fi
+}
+
+build_flags() {
+    # Hardening flags for every library and for curl:
+    #  - stack protector for functions with local arrays or address-taken locals;
+    #  - x86: CET (IBT + shadow stack) markers; aarch64: PAC return addresses and BTI landing pads.
+    #    Both are no-ops on CPUs without the feature, and the linker drops the CET/BTI property
+    #    note when an input object lacks it (e.g. musl's libc.a), so nothing is enforced then;
+    #  - glibc: _FORTIFY_SOURCE=3 (musl has no fortified headers).
+    local hardening
+    hardening="-fstack-protector-strong"
+    case "${ARCH}" in
+        x86_64|i686) hardening="${hardening} -fcf-protection=full" ;;
+        aarch64)     hardening="${hardening} -mbranch-protection=standard" ;;
+    esac
+    if [ "${libc_flag}" = "-glibc" ]; then
+        hardening="${hardening} -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=3"
+    fi
+    export CFLAGS="${CFLAGS} ${hardening}"
+
+    # Static PIE, so the kernel loads the program at a random address (ASLR). musl-cross-make
+    # already links static-pie; build the glibc binary the same way when the C library ships the
+    # static-pie start file rcrt1.o for this arch.
+    if [ "${libc_flag}" = "-glibc" ]; then
+        case "$(${CC} -print-file-name=rcrt1.o)" in
+            /*) export CFLAGS="${CFLAGS} -fPIE" LDFLAGS="${LDFLAGS} -static-pie" ;;
+        esac
+    fi
+
+    # Pack the relative relocations of the static PIE into DT_RELR (musl >= 1.2.4, glibc >= 2.36,
+    # binutils >= 2.38): the aarch64 musl binary carried 738 KB of RELA relocations, all of them
+    # applied at every start. A non-PIE link ignores the option.
+    # Only add it when the linker takes it silently: ld for e.g. powerpc, mips and armv7 ignores it
+    # with a warning, and libtool's "static flag -static works" check fails on any linker output
+    # that a plain link does not print. On powerpc (whose plain link prints "skipping incompatible
+    # libgcc_s.so.1") libtool then dropped -all-static and linked curl dynamically.
+    if _ldflag_silent "-Wl,-z,pack-relative-relocs"; then
+        export LDFLAGS="${LDFLAGS} -Wl,-z,pack-relative-relocs"
+    else
+        echo "Linker for ${ARCH} does not support -z pack-relative-relocs, not using it"
+    fi
+}
+
+_ldflag_silent() {
+    # Return 0 if linking a test program with the flag $1 succeeds and prints exactly what the same
+    # link without it prints, the way libtool judges linker flags.
+    local flag tmp_dir out_plain out_flag result
+    flag=$1
+    tmp_dir=$(mktemp -d)
+    printf 'int main(void) { return 0; }\n' > "${tmp_dir}/conftest.c"
+    result=1
+    if out_plain=$(${CC} ${CFLAGS} ${LDFLAGS} "${tmp_dir}/conftest.c" -o "${tmp_dir}/conftest" 2>&1) \
+        && out_flag=$(${CC} ${CFLAGS} ${LDFLAGS} "${flag}" "${tmp_dir}/conftest.c" -o "${tmp_dir}/conftest" 2>&1) \
+        && [ "${out_plain}" = "${out_flag}" ]; then
+        result=0
+    fi
+    rm -rf "${tmp_dir}"
+    return ${result}
+}
+
+_assert_static() {
+    # Fail the build if $1 needs a program interpreter or shared libraries. libtool silently links
+    # dynamically when its configure check decides that -static does not work.
+    local bin
+    bin=$1
+    if readelf -lW "${bin}" | grep -q 'Requesting program interpreter' \
+        || readelf -dW "${bin}" 2>/dev/null | grep -q '(NEEDED)'; then
+        echo "ERROR. ${bin} is not statically linked:"
+        readelf -lW "${bin}" | grep 'Requesting program interpreter' || true
+        readelf -dW "${bin}" | grep '(NEEDED)' || true
+        exit 1
     fi
 }
 
@@ -962,13 +1035,19 @@ compile_tls() {
             esac ;;
     esac
 
+    # Pass --static (a compiler flag that ends up on every link line), but not -static: Configure
+    # treats -static as "disable pic and threads", and no-pic makes it pick the non-PIC cast-586.S on
+    # i686, which cannot be linked into a static PIE ("read-only segment has dynamic relocations").
+    # Keep the rest of what -static implied: no-threads (the "threads" option given here before had
+    # no effect; enabling threads needs libatomic on i686 at least) and no-module (built-in legacy
+    # provider, no loadable modules such as test/p_test.so, which fails to link with --static).
     CFLAGS="${cflags}" \
     ./Configure \
         ${OPENSSL_ARCH} \
         -fPIC \
         --prefix="${PREFIX}" \
         --openssldir=/opt/static-curl/ssl \
-        threads no-shared \
+        no-threads no-shared no-module \
         ${no_pie_tests_asm} \
         ${no_hw_padlock} \
         ${EC_NISTP_64_GCC_128} \
@@ -977,7 +1056,7 @@ compile_tls() {
         ${ssl3} \
         enable-des enable-rc4 \
         enable-weak-ssl-ciphers \
-        --static -static;
+        --static;
 
     make -j "$(nproc)";
     make install_sw;
@@ -1416,9 +1495,11 @@ install_curl() {
     mkdir -p "${RELEASE_DIR}/release/bin/"
 
     ls -l "${PREFIX}/bin/curl";
+    _assert_static "${PREFIX}/bin/curl";
     cp -pf "${PREFIX}/bin/curl" "${RELEASE_DIR}/release/bin/curl-linux-${ARCH}${libc_flag}";
     if [ -f "${PREFIX}/bin/trurl" ]; then
         ls -l "${PREFIX}/bin/trurl";
+        _assert_static "${PREFIX}/bin/trurl";
         cp -pf "${PREFIX}/bin/trurl" "${RELEASE_DIR}/release/bin/trurl-linux-${ARCH}${libc_flag}";
     fi
 
@@ -1535,6 +1616,7 @@ _build_in_docker() {
 compile() {
     echo "Compiling for ${ARCH}"
     arch_variants;
+    build_flags;
 
     compile_tls;
     if [ "${ZLIB_LIB}" = "zlib-ng" ]; then
