@@ -1082,6 +1082,67 @@ compile_zstd() {
     if [ ! -f "${PREFIX}/lib/libzstd.a" ]; then cp -f lib/libzstd.a "${PREFIX}/lib/libzstd.a"; fi
 }
 
+compile_memmove() {
+    # musl's memmove() is plain C on every arch but x86. When the two buffers overlap and are not
+    # aligned to each other it copies one byte at a time. OpenSSL hits exactly that case on every
+    # TLS record: curl enables read-ahead, and tls_default_read_n() moves the rest of the read
+    # buffer to its start, so on aarch64 more than half of the CPU of a download was spent there.
+    # Link a memmove() into the curl binary that copies overlapping buffers in non-overlapping
+    # memcpy() chunks instead. x86_64 and i686 use musl's assembly memmove and are skipped.
+    if [ "${libc_flag}" != "-musl" ]; then
+        return
+    fi
+    case "${ARCH}" in
+        x86_64|i686) return ;;
+    esac
+
+    echo "Compiling memmove, Arch: ${ARCH}" | tee "${RELEASE_DIR}/running"
+    mkdir -p "${DIR}/curl-bin-${ARCH}"
+    cat > "${DIR}/curl-bin-${ARCH}/memmove.c" <<'EOF_MEMMOVE'
+#include <stddef.h>
+#include <string.h>
+
+void *memmove(void *dest, const void *src, size_t n)
+{
+    unsigned char *d = dest;
+    const unsigned char *s = src;
+    size_t gap;
+
+    if (d == s || n == 0)
+        return dest;
+    gap = d < s ? (size_t)(s - d) : (size_t)(d - s);
+    if (gap >= n)
+        return memcpy(d, s, n);
+    if (gap < 32) {
+        if (d < s)
+            while (n--) *d++ = *s++;
+        else
+            while (n--) d[n] = s[n];
+        return dest;
+    }
+    if (d < s) {
+        while (n >= gap) {
+            memcpy(d, s, gap);
+            d += gap; s += gap; n -= gap;
+        }
+    } else {
+        while (n >= gap) {
+            n -= gap;
+            memcpy(d + n, s + n, gap);
+        }
+    }
+    if (n)
+        memcpy(d, s, n);
+    return dest;
+}
+EOF_MEMMOVE
+
+    # -fno-builtin and -fno-tree-loop-distribute-patterns stop GCC from turning the byte loops
+    # back into memmove() calls.
+    ${CC} ${CFLAGS} -O2 -fPIC -fno-builtin -fno-tree-loop-distribute-patterns \
+        -c "${DIR}/curl-bin-${ARCH}/memmove.c" -o "${DIR}/curl-bin-${ARCH}/memmove.o"
+}
+
 compile_trurl() {
     case "${ENABLE_TRURL}" in
         true|1|yes|on|y|Y)
@@ -1246,12 +1307,23 @@ compile_curl() {
     fi
 
     curl_config;
+
+    # Extra objects linked into the curl binary only (not into libcurl), e.g. compile_memmove.
+    # They live outside PREFIX so they do not end up in the dev package.
+    curl_bin_objs=""
+    for obj in "${DIR}/curl-bin-${ARCH}"/*.o; do
+        if [ -f "${obj}" ]; then
+            curl_bin_objs="${curl_bin_objs} ${obj}"
+        fi
+    done
+
     if [ "${ARCH}" = "armv5" ] || [ "${ARCH}" = "armv7l" ] || [ "${ARCH}" = "armv7" ] || [ "${ARCH}" = "mipsel" ] || [ "${ARCH}" = "mips" ] \
         || [ "${ARCH}" = "powerpc" ] || [ "${ARCH}" = "i686" ]; then
         # add -Wno-cast-align to avoid error alignment from 4 to 8
-        make -j "$(nproc)" LDFLAGS="-static -all-static -Wl,-s ${LDFLAGS}" CFLAGS="-Wno-cast-align ${CFLAGS}";
+        make -j "$(nproc)" LDFLAGS="-static -all-static -Wl,-s ${LDFLAGS}" CFLAGS="-Wno-cast-align ${CFLAGS}" \
+            CURL_LDFLAGS_BIN="${curl_bin_objs}";
     else
-        make -j "$(nproc)" LDFLAGS="-static -all-static -Wl,-s ${LDFLAGS}";
+        make -j "$(nproc)" LDFLAGS="-static -all-static -Wl,-s ${LDFLAGS}" CURL_LDFLAGS_BIN="${curl_bin_objs}";
     fi
 
     _copy_license COPYING curl;
@@ -1396,6 +1468,7 @@ compile() {
     compile_ngtcp2;
     compile_nghttp2;
     compile_brotli;
+    compile_memmove;
     compile_curl;
     compile_trurl;
 
