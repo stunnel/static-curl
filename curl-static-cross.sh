@@ -685,14 +685,32 @@ _set_openssl_version_from_url() {
 }
 
 download_and_extract() {
+    # $1 is the URL, further arguments are mirrors of the same file, tried in turn if a download fails.
     echo "Downloading $1"
-    local url
+    local url downloaded
 
     url="$1"
     FILENAME=${url##*/}
 
     if [ ! -f "${FILENAME}" ]; then
-        wget -c --no-verbose --content-disposition "${url}";
+        downloaded=""
+        for url in "$@"; do
+            # wget treats "Network is unreachable" (e.g. IPv4 timed out, then no IPv6 route on GitHub runners)
+            # and refused connections as fatal unless --retry-connrefused is given, and it does not retry
+            # HTTP 5xx errors (except 504) unless asked to. Keep the timeouts short so a dead mirror fails fast.
+            if wget -c --no-verbose --content-disposition \
+                    --tries=3 --waitretry=10 --dns-timeout=30 --connect-timeout=30 --read-timeout=60 \
+                    --retry-connrefused --retry-on-host-error --retry-on-http-error=429,500,502,503 \
+                    "${url}"; then
+                downloaded="${url}"
+                break
+            fi
+            echo "Failed to download ${url}"
+        done
+        if [ -z "${downloaded}" ]; then
+            echo "Could not download $1 from any mirror"
+            return 1
+        fi
 
         FILENAME=$(curl --retry 5 --retry-max-time 120 -sIL "${url}" | \
             sed -n -e 's/^Content-Disposition:.*filename=//ip' | \
@@ -807,12 +825,13 @@ compile_zlib_ng() {
 
 compile_libunistring() {
     echo "Compiling libunistring, Arch: ${ARCH}" | tee "${RELEASE_DIR}/running"
-    local url
+    local gnu_path
     change_dir;
 
     [ -z "${LIBUNISTRING_VERSION}" ] && LIBUNISTRING_VERSION="latest"
-    url="https://mirrors.kernel.org/gnu/libunistring/libunistring-${LIBUNISTRING_VERSION}.tar.xz"
-    download_and_extract "${url}"
+    gnu_path="libunistring/libunistring-${LIBUNISTRING_VERSION}.tar.xz"
+    download_and_extract "https://mirrors.kernel.org/gnu/${gnu_path}" "https://ftp.gnu.org/gnu/${gnu_path}" \
+        "https://ftpmirror.gnu.org/${gnu_path}"
 
     ./configure --host "${TARGET}" --prefix="${PREFIX}" --disable-rpath --disable-shared \
         --disable-dependency-tracking --enable-year2038 "${no_iconv}";
@@ -824,12 +843,13 @@ compile_libunistring() {
 
 compile_libidn2() {
     echo "Compiling libidn2, Arch: ${ARCH}" | tee "${RELEASE_DIR}/running"
-    local url
+    local gnu_path
     change_dir;
 
     [ -z "${LIBIDN2_VERSION}" ] && LIBIDN2_VERSION="latest"
-    url="https://mirrors.kernel.org/gnu/libidn/libidn2-${LIBIDN2_VERSION}.tar.gz"
-    download_and_extract "${url}"
+    gnu_path="libidn/libidn2-${LIBIDN2_VERSION}.tar.gz"
+    download_and_extract "https://mirrors.kernel.org/gnu/${gnu_path}" "https://ftp.gnu.org/gnu/${gnu_path}" \
+        "https://ftpmirror.gnu.org/${gnu_path}"
 
     LDFLAGS="${LDFLAGS} --static" \
     ./configure \
