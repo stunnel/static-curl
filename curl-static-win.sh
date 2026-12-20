@@ -32,6 +32,7 @@
 #     -e LIBSSH2_VERSION="" \
 #     -e ENABLE_TRURL="" \
 #     -e TRURL_VERSION="" \
+#     -e CURL_PATCHES="" \
 #     -e CONTAINER_IMAGE=mstorsjo/llvm-mingw:latest \
 #     mstorsjo/llvm-mingw:latest sh curl-static-win.sh
 # Supported architectures: x86_64 i686 aarch64 armv7
@@ -58,6 +59,9 @@ init_env() {
             exit 1 ;;
     esac
     export ZLIB_LIB
+
+    # Optional curl source patches, see apply_curl_patches and patches/README.md
+    export PATCHES_DIR="${PATCHES_DIR:-$(cd "$(dirname "$0")" && pwd)/patches}"
 
     echo "Source directory: ${DIR}"
     echo "Release directory: ${RELEASE_DIR}"
@@ -92,7 +96,7 @@ install_packages_debian() {
     apt-get install -y apt-utils > /dev/null;
     apt-get upgrade -y > /dev/null;
     apt-get install -y automake cmake autoconf libtool pkg-config \
-        curl wget git jq xz-utils grep sed groff gnupg libcunit1-dev libgpg-error-dev;
+        curl wget git jq xz-utils patch grep sed groff gnupg libcunit1-dev libgpg-error-dev;
 }
 
 install_packages() {
@@ -965,6 +969,44 @@ compile_trurl() {
     fi
 }
 
+apply_curl_patches() {
+    # Apply the optional curl source patches named in CURL_PATCHES: fix names from patches/curl
+    # separated by spaces, or "all". Empty (the default) builds the upstream source unchanged.
+    # Run it in the root of the extracted curl source tree. See patches/README.md.
+    local fixes fix fix_dir patch_file applied
+
+    [ -n "${CURL_PATCHES}" ] || return 0
+    if [ "${CURL_PATCHES}" = "all" ]; then
+        fixes=$(cd "${PATCHES_DIR}/curl" && ls -d -- */ | tr -d '/')
+    else
+        fixes="${CURL_PATCHES}"
+    fi
+
+    for fix in ${fixes}; do
+        fix_dir="${PATCHES_DIR}/curl/${fix}"
+        if [ ! -d "${fix_dir}" ]; then
+            echo "ERROR. Unknown curl patch ${fix}, see ${PATCHES_DIR}/curl"
+            exit 1
+        fi
+        # The *.patch files of a fix are variants for different curl versions, use the first one
+        # that applies. Fail if none does, so a requested fix is never silently left out.
+        applied=""
+        for patch_file in "${fix_dir}"/*.patch; do
+            [ -f "${patch_file}" ] || continue
+            if patch -p1 -N -f -s --dry-run < "${patch_file}" > /dev/null 2>&1; then
+                echo "Applying curl patch ${fix}: $(basename "${patch_file}")"
+                patch -p1 -N -f < "${patch_file}" || exit 1
+                applied=1
+                break
+            fi
+        done
+        if [ -z "${applied}" ]; then
+            echo "ERROR. No variant of curl patch ${fix} applies to this curl source, update ${fix_dir}"
+            exit 1
+        fi
+    done
+}
+
 _curl_version_ge() {
     # Return 0 if CURL_VERSION >= $1, "dev" is treated as the newest version
     [ "${CURL_VERSION}" = "dev" ] && return 0
@@ -1078,6 +1120,7 @@ compile_curl() {
         [ -z "${CURL_VERSION}" ] && CURL_VERSION=$(echo "${SOURCE_DIR}" | cut -d'-' -f 2);
     fi
 
+    apply_curl_patches;
     curl_config;
 
     if [ "${ARCH}" = "armv7" ] || [ "${ARCH}" = "i686" ]; then
@@ -1182,6 +1225,7 @@ _build_in_docker() {
         -e ARES_VERSION="${ARES_VERSION}" \
         -e ENABLE_TRURL="${ENABLE_TRURL}" \
         -e TRURL_VERSION="${TRURL_VERSION}" \
+        -e CURL_PATCHES="${CURL_PATCHES}" \
         "${container_image}" sh "${RELEASE_DIR}/${base_name}" 2>&1
     echo $? > "${exit_code_file}"
     } | tee -a "${container_name}.log"

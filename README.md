@@ -129,6 +129,7 @@ supported architectures
       -e TRURL_VERSION="" \
       -e ENABLE_MIMALLOC="" \
       -e MIMALLOC_VERSION="" \
+      -e CURL_PATCHES="" \
       debian:latest sh curl-static-cross.sh
   ```
 
@@ -154,6 +155,7 @@ ARCHES="x86_64 arm64" \
     LIBSSH2_VERSION="" \
     LIBPSL_VERSION="" \
     ARES_VERSION="" \
+    CURL_PATCHES="" \
     bash curl-static-mac.sh
 ```
 
@@ -183,6 +185,7 @@ ARCHES="x86_64 arm64" \
       -e ARES_VERSION="" \
       -e ENABLE_TRURL="true" \
       -e TRURL_VERSION="" \
+      -e CURL_PATCHES="" \
       mstorsjo/llvm-mingw:latest sh curl-static-win.sh
   ```
 
@@ -215,6 +218,7 @@ For all `VERSION` variables, leaving them blank will automatically fetch the lat
 - `ENABLE_TRURL`: Compile trurl. The default value is `false`, set it to `true` to enable. NOT available for macOS.
 - `ENABLE_MIMALLOC`: Link mimalloc into curl as the malloc implementation, only affects Linux `musl`. Enabled by default, set it to `false` to keep musl's malloc.
 - `MIMALLOC_VERSION`: The version of mimalloc, only affects Linux `musl`.
+- `CURL_PATCHES`: Optional cURL source patches to apply, see [patches](patches/README.md). Fix names separated by spaces, or `all`. Empty by default: the source is built unchanged.
 - `ENABLE_DEBUG`: Enable curl debugging. The default value is `false`, set it to `true` to enable. This setting appends `--enable-debug` to the curl compilation options.
 
 The compiled files will be saved in the current `release` directory.

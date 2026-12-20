@@ -1,0 +1,40 @@
+Do not leak the destination host name with a local HTTPS-RR DNS query when
+the proxy is the one resolving it (socks5h://, socks4a://, or an HTTP CONNECT
+tunnel). The lookup is kept when DoH is configured (--doh-url), so ECH through
+a proxy tunnel still works in that case.
+
+Applies to: curl 8.23.x
+See: https://github.com/stunnel/static-curl/issues/191
+
+--- a/lib/cf-https-connect.c
++++ b/lib/cf-https-connect.c
+@@ -790,8 +790,27 @@
+   Curl_conn_cf_add(data, conn, sockindex, cf);
+ 
+ #ifdef USE_HTTPSRR
+-  result = Curl_conn_dns_add_https_resolve(data, cf->conn, cf->sockindex,
+-                                           destination);
++  {
++    bool remote_resolve = FALSE;
++#ifndef CURL_DISABLE_PROXY
++    /* The proxy resolves the destination name (socks5h/socks4a, or an HTTP
++     * CONNECT tunnel). Do not leak the destination name with a local
++     * HTTPS-RR query, unless the user explicitly configured DoH. */
++    if(conn->socks_proxy.peer &&
++       (conn->socks_proxy.proxytype == CURLPROXY_SOCKS5_HOSTNAME ||
++        conn->socks_proxy.proxytype == CURLPROXY_SOCKS4A))
++      remote_resolve = TRUE;
++    else if(conn->http_proxy.peer && !conn->bits.origin_is_proxy)
++      remote_resolve = TRUE;
++#ifndef CURL_DISABLE_DOH
++    if(data->set.doh)
++      remote_resolve = FALSE;
++#endif
++#endif
++    if(!remote_resolve)
++      result = Curl_conn_dns_add_https_resolve(data, cf->conn, cf->sockindex,
++                                               destination);
++  }
+ #endif
+ out:
+   return result;
