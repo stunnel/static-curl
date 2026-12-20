@@ -243,9 +243,8 @@ Pull Request and performance test result: https://github.com/stunnel/static-curl
 - **c-ares only DNS**: `--enable-threaded-resolver` is no longer used on Linux, c-ares resolves A/AAAA and HTTPS RR. The `asyn-rr` feature is gone from `curl -V` on Linux. See [Known issues](#linux-glibc-builds).
 - **musl performance**:
   - on non-x86 arches a memmove() that copies overlapping buffers in chunks is linked into curl. musl's C memmove() copied byte by byte in the case OpenSSL hits on every TLS record, which doubled the CPU time of HTTPS downloads on aarch64;
-  - OpenSSL detects ARM CPU features with `getauxval()` instead of SIGILL probing, which enables the CPU-specific code paths (e.g. AES-GCM on Neoverse V1/V2/N2);
   - [mimalloc](https://github.com/microsoft/mimalloc) replaces musl's malloc in the curl binary (set `ENABLE_MIMALLOC=false` to disable), avoiding hundreds of mmap/munmap calls per request.
-- **Hardening**: `-fstack-protector-strong` everywhere, `-fcf-protection=full` on x86, `-mbranch-protection=standard` (PAC/BTI) on aarch64, and `-D_FORTIFY_SOURCE=3` for glibc. The glibc binaries are static PIE (like the musl ones), and relative relocations are packed with DT_RELR.
+- **Hardening**: `-fstack-protector-strong` everywhere, `-fcf-protection=full` on x86, `-mbranch-protection=standard` (PAC/BTI) on aarch64, and `-D_FORTIFY_SOURCE=3` for glibc. The musl binaries are static PIE on every arch, the glibc binaries where the toolchain supports it (x86_64, aarch64, i686, riscv64, s390x, loongarch64; the others stay non-PIE static). Relative relocations are packed with DT_RELR where the linker supports it (x86_64, aarch64, i686, loongarch64, and powerpc64le musl). BTI is only enforced in the aarch64 glibc binary, because musl's own objects carry no BTI marking; PAC works in both.
 
 ### ECH enabled by default (cURL release >= 8.20.0)
 
