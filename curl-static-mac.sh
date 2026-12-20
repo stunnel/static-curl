@@ -37,6 +37,9 @@ init_env() {
     esac
     export ZLIB_LIB
 
+    # Optional curl source patches, see apply_curl_patches and patches/README.md
+    export PATCHES_DIR="${PATCHES_DIR:-$(cd "$(dirname "$0")" && pwd)/patches}"
+
     echo "Source directory: ${DIR}"
     echo "Release directory: ${RELEASE_DIR}"
     echo "cURL version: ${CURL_VERSION}"
@@ -834,6 +837,44 @@ compile_zstd() {
     _copy_license LICENSE zstd
 }
 
+apply_curl_patches() {
+    # Apply the optional curl source patches named in CURL_PATCHES: fix names from patches/curl
+    # separated by spaces, or "all". Empty (the default) builds the upstream source unchanged.
+    # Run it in the root of the extracted curl source tree. See patches/README.md.
+    local fixes fix fix_dir patch_file applied
+
+    [ -n "${CURL_PATCHES}" ] || return 0
+    if [ "${CURL_PATCHES}" = "all" ]; then
+        fixes=$(cd "${PATCHES_DIR}/curl" && ls -d -- */ | tr -d '/')
+    else
+        fixes="${CURL_PATCHES}"
+    fi
+
+    for fix in ${fixes}; do
+        fix_dir="${PATCHES_DIR}/curl/${fix}"
+        if [ ! -d "${fix_dir}" ]; then
+            echo "ERROR. Unknown curl patch ${fix}, see ${PATCHES_DIR}/curl"
+            exit 1
+        fi
+        # The *.patch files of a fix are variants for different curl versions, use the first one
+        # that applies. Fail if none does, so a requested fix is never silently left out.
+        applied=""
+        for patch_file in "${fix_dir}"/*.patch; do
+            [ -f "${patch_file}" ] || continue
+            if patch -p1 -N -f -s --dry-run < "${patch_file}" > /dev/null 2>&1; then
+                echo "Applying curl patch ${fix}: $(basename "${patch_file}")"
+                patch -p1 -N -f < "${patch_file}" || exit 1
+                applied=1
+                break
+            fi
+        done
+        if [ -z "${applied}" ]; then
+            echo "ERROR. No variant of curl patch ${fix} applies to this curl source, update ${fix_dir}"
+            exit 1
+        fi
+    done
+}
+
 _curl_version_ge() {
     # Return 0 if CURL_VERSION >= $1, "dev" is treated as the newest version
     [ "${CURL_VERSION}" = "dev" ] && return 0
@@ -957,6 +998,7 @@ compile_curl() {
     fi
 
     if [ ! -f src/.checksrc ]; then echo "enable STDERR" > src/.checksrc; fi
+    apply_curl_patches;
     curl_config;
     LDFLAGS="-L${PREFIX}/lib -static -all-static -Wl,-s ${LDFLAGS}" \
         CFLAGS="-I${PREFIX}/include -I${PREFIX}/include/brotli" \
