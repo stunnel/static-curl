@@ -928,6 +928,18 @@ compile_tls() {
         cflags="${CFLAGS} -D__STDC_NO_ATOMICS__"
     fi
 
+    # clang's integrated assembler expands the "la" macro of OpenSSL's 32-bit MIPS assembly (PIC,
+    # .cpload) into "lw reg, %got(sym)($gp)" only and drops the "addiu reg, reg, %lo(sym)" that GNU as
+    # adds for local symbols. aes-mips.S and sha256-mips.S then read their tables from a wrong
+    # address: AES and SHA-256 give wrong results and every TLS handshake fails ("bad decrypt"), or
+    # crashes on mipsel. Assemble with GNU as (binutils-mips*-linux-gnu) instead.
+    case "${ARCH}" in
+        mips|mipsel)
+            case "${CC}" in
+                clang*) cflags="${cflags} -fno-integrated-as" ;;
+            esac ;;
+    esac
+
     CFLAGS="${cflags}" \
     ./Configure \
         ${OPENSSL_ARCH} \
